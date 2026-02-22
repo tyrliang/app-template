@@ -42,10 +42,10 @@ Every generated project includes:
 pip install copier
 
 # Generate from this template
-copier copy gh:YOUR_USERNAME/slacker-template my-project
+copier copy gh:YOUR_USERNAME/app-template my-project
 
 # Or from a local clone
-copier copy /path/to/slacker-template my-project
+copier copy /path/to/app-template my-project
 ```
 
 Copier will prompt you for:
@@ -152,7 +152,7 @@ If you selected `include_railway=true`, the generated project includes GitHub Ac
 ## Template Structure
 
 ```
-slacker-template/
+app-template/
   copier.yml              # Template configuration and questions
   README.md               # This file (how to use the template)
   AGENTS.md               # AI agent context for the template repo

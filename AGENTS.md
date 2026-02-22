@@ -5,7 +5,7 @@ Copier template for generating production-ready fullstack web applications. Gene
 ## Template Repository Structure
 
 ```
-slacker-template/
+app-template/
   copier.yml              # Copier configuration: questions, defaults, post-gen message
   README.md               # How to use this template (end-user docs)
   AGENTS.md               # This file (AI agent context for the template repo itself)
@@ -135,4 +135,4 @@ The template includes ONLY generic infrastructure:
 - Dashboard shell (layout, navigation)
 - All infrastructure (Docker, CI/CD, deployment)
 
-Domain-specific features (like Slack integration, analytics, heatmaps from the original slacker project) are intentionally excluded. Users add their own domain logic after generation.
+Domain-specific features are intentionally excluded. Users add their own domain logic after generation.
