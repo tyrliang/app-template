@@ -1,0 +1,87 @@
+_min_copier_version: "9.0.0"
+_subdirectory: template
+_templates_suffix: .jinja
+
+_exclude:
+  - "*.pyc"
+  - "__pycache__"
+  - ".DS_Store"
+  - "node_modules"
+
+# ---------------------------------------------------------------------------
+# Questions
+# ---------------------------------------------------------------------------
+
+project_name:
+  type: str
+  help: "Display name for your project (e.g., 'My App')"
+
+project_slug:
+  type: str
+  help: "URL-safe identifier (lowercase, hyphens). Used for Docker, Railway, dirs."
+  default: "{{ project_name | lower | replace(' ', '-') | regex_replace('[^a-z0-9-]', '') }}"
+
+project_description:
+  type: str
+  help: "Short project description"
+  default: "A fullstack web application"
+
+author_name:
+  type: str
+  help: "Author name (for documentation)"
+
+python_version:
+  type: str
+  help: "Python version for the backend"
+  choices:
+    - "3.12"
+    - "3.11"
+  default: "3.12"
+
+node_version:
+  type: int
+  help: "Node.js major version for the frontend"
+  choices:
+    - 22
+    - 20
+  default: 22
+
+backend_port:
+  type: int
+  help: "Backend server port (used in Docker, Vite proxy, CI)"
+  default: 8000
+
+include_sentry:
+  type: bool
+  help: "Include Sentry error tracking integration?"
+  default: true
+
+include_railway:
+  type: bool
+  help: "Include Railway deployment configs and GitHub Actions deploy workflows?"
+  default: true
+
+# ---------------------------------------------------------------------------
+# Post-generation message
+# ---------------------------------------------------------------------------
+
+_message_after_copy: |
+  Your project "{{ project_name }}" has been generated!
+
+  Next steps:
+    cd {{ project_slug }}
+    cp .env.example .env
+    # Edit .env and generate Fernet keys:
+    python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+
+    # Install frontend dependencies and shadcn/ui components:
+    cd frontend
+    npm install
+    npx shadcn@latest init --defaults
+    npx shadcn@latest add button card input label tooltip select
+
+    # Start the stack:
+    cd ..
+    docker compose up --build
+
+  See README.md for full setup instructions.

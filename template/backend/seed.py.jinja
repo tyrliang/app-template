@@ -1,0 +1,65 @@
+"""
+Idempotent database seed script for demo/PR-review environments.
+
+Usage:
+    python seed.py
+
+Populates an empty database with:
+  - 1 admin user (test@test.com / testtest123)
+"""
+
+import logging
+import sys
+
+from database import SessionLocal
+from models import AppUser, UserRole
+from services.auth_service import hash_password
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(message)s",
+)
+logger = logging.getLogger(__name__)
+
+ADMIN_EMAIL = "test@test.com"
+ADMIN_PASSWORD = "testtest123"
+ADMIN_FULL_NAME = "Admin User"
+
+
+def seed_admin(db) -> None:
+    existing = db.query(AppUser).filter(AppUser.email == ADMIN_EMAIL).first()
+    if existing:
+        logger.info("Admin user already exists — skipping.")
+        return
+
+    user = AppUser(
+        email=ADMIN_EMAIL,
+        hashed_password=hash_password(ADMIN_PASSWORD),
+        full_name=ADMIN_FULL_NAME,
+        role=UserRole.admin,
+        is_active=True,
+        is_removed=False,
+    )
+    db.add(user)
+    logger.info("Created admin user: %s", ADMIN_EMAIL)
+
+
+def run_seed() -> None:
+    db = SessionLocal()
+    try:
+        logger.info("Starting database seed...")
+
+        seed_admin(db)
+
+        db.commit()
+        logger.info("Seed complete.")
+    except Exception as exc:
+        db.rollback()
+        logger.error("Seed failed: %s", exc, exc_info=True)
+        sys.exit(1)
+    finally:
+        db.close()
+
+
+if __name__ == "__main__":
+    run_seed()

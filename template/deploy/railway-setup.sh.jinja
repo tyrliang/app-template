@@ -1,0 +1,328 @@
+{% if include_railway %}
+#!/usr/bin/env bash
+# deploy/railway-setup.sh — Railway provisioning & deployment for {{ project_name }}
+#
+# Usage:
+#   ./deploy/railway-setup.sh setup                    # First-time: create project + production env + deploy
+#   ./deploy/railway-setup.sh setup --env development  # Create development environment + deploy
+#   ./deploy/railway-setup.sh deploy                   # Redeploy production
+#   ./deploy/railway-setup.sh deploy --env development # Redeploy development
+#   ./deploy/railway-setup.sh smoke                    # Print post-deploy smoke test checklist
+#
+# Prerequisites:
+#   - Railway CLI installed (brew install railway)
+#   - Authenticated (railway login)
+#   - Python 3 with cryptography package (for Fernet key generation)
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+
+# ---------------------------------------------------------------------------
+# Colors & helpers
+# ---------------------------------------------------------------------------
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+YELLOW='\033[1;33m'
+BLUE='\033[0;34m'
+BOLD='\033[1m'
+NC='\033[0m'
+
+info()    { echo -e "${BLUE}▸${NC} $*"; }
+ok()      { echo -e "${GREEN}✓${NC} $*"; }
+warn()    { echo -e "${YELLOW}⚠${NC} $*"; }
+err()     { echo -e "${RED}✗${NC} $*" >&2; }
+die()     { err "$@"; exit 1; }
+heading() { echo -e "\n${BOLD}$*${NC}\n"; }
+
+# ---------------------------------------------------------------------------
+# Argument parsing
+# ---------------------------------------------------------------------------
+RAILWAY_ENV="production"
+
+parse_env_flag() {
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --env)
+                RAILWAY_ENV="${2:?--env requires a value (e.g. production, development)}"
+                shift 2
+                ;;
+            *)
+                shift
+                ;;
+        esac
+    done
+}
+
+# ---------------------------------------------------------------------------
+# Prerequisite checks
+# ---------------------------------------------------------------------------
+check_prereqs() {
+    command -v railway &>/dev/null \
+        || die "Railway CLI not installed. Run: brew install railway (or npm i -g @railway/cli)"
+    railway whoami &>/dev/null 2>&1 \
+        || die "Not logged in to Railway. Run: railway login"
+}
+
+gen_fernet_key() {
+    python3 -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())" 2>/dev/null \
+        || die "Cannot generate Fernet key. Ensure python3 + cryptography are installed:\n  pip3 install cryptography"
+}
+
+# ---------------------------------------------------------------------------
+# setup — First-time provisioning
+# ---------------------------------------------------------------------------
+cmd_setup() {
+    parse_env_flag "$@"
+    check_prereqs
+
+    if [[ "$RAILWAY_ENV" == "production" ]]; then
+        _setup_production
+    else
+        _setup_environment "$RAILWAY_ENV"
+    fi
+}
+
+# Production: create project, Postgres, services, variables, domain, deploy
+_setup_production() {
+    local total=7
+
+    heading "Step 1/${total} — Create Railway project"
+    railway init --name {{ project_slug }}
+    ok "Project created (default environment: production)"
+
+    heading "Step 2/${total} — Add managed Postgres"
+    railway add --database postgres
+    ok "Postgres provisioned (DATABASE_URL auto-available)"
+
+    heading "Step 3/${total} — Create backend service"
+    railway add --service backend
+    ok "Backend service created"
+
+    heading "Step 4/${total} — Create {{ project_slug }} (frontend) service"
+    railway add --service {{ project_slug }}
+    ok "Frontend service created"
+
+    heading "Step 5/${total} — Generate public domain"
+    info "Generating Railway domain..."
+    railway domain --service {{ project_slug }}
+    ok "Railway domain generated"
+    echo ""
+    warn "Note the generated domain above (e.g. {{ project_slug }}-xxx.up.railway.app)."
+    echo ""
+
+    heading "Step 6/${total} — Generate secrets & set environment variables"
+
+    info "Generating Fernet keys..."
+    local jwt_key fernet_key
+    jwt_key=$(gen_fernet_key)
+    fernet_key=$(gen_fernet_key)
+
+    echo ""
+    echo -e "  ${YELLOW}CORS_ORIGINS must match the frontend domain generated above.${NC}"
+    echo "  Enter the full domain (e.g. {{ project_slug }}-xxx.up.railway.app)."
+    echo ""
+    read -rp "  Frontend domain: " frontend_domain
+    [ -n "$frontend_domain" ] || die "Frontend domain is required"
+    # Strip protocol prefix if user included it
+    frontend_domain="${frontend_domain#https://}"
+    frontend_domain="${frontend_domain#http://}"
+
+    info "Setting backend variables..."
+    railway variable set \
+        'DATABASE_URL=${% raw %}{{Postgres.DATABASE_URL}}{% endraw %}' \
+        "JWT_SECRET_KEY=${jwt_key}" \
+        "FERNET_KEY=${fernet_key}" \
+        "CORS_ORIGINS=https://${frontend_domain}" \
+        "PORT={{ backend_port }}" \
+        --service backend
+    ok "Backend variables set (CORS_ORIGINS=https://${frontend_domain})"
+
+    info "Setting {{ project_slug }} (frontend) variables..."
+    railway variable set \
+        "PORT=80" \
+        'BACKEND_URL=http://${% raw %}{{backend.RAILWAY_PRIVATE_DOMAIN}}{% endraw %}:${% raw %}{{backend.PORT}}{% endraw %}' \
+        --service {{ project_slug }}
+    ok "Frontend variables set"
+
+    heading "Step 7/${total} — Deploy services"
+    info "Deploying backend..."
+    railway up "$REPO_ROOT/backend" --path-as-root --service backend --detach
+    ok "Backend deploy started"
+
+    info "Deploying frontend..."
+    railway up "$REPO_ROOT/frontend" --path-as-root --service {{ project_slug }} --detach
+    ok "Frontend deploy started"
+
+    echo ""
+    echo -e "${GREEN}${BOLD}Setup complete!${NC} Deployments are building in the background."
+    echo ""
+    echo "  Environment:    production"
+    echo "  Frontend URL:   https://${frontend_domain}"
+    echo "  Check status:   railway status"
+    echo "  Backend logs:   railway logs --service backend"
+    echo "  Frontend logs:  railway logs --service {{ project_slug }}"
+    echo "  Open dashboard: railway open"
+    echo ""
+    warn "Next steps (Railway dashboard → Postgres service → Backups tab):"
+    echo "  • Enable automated backups: daily at 07:00 UTC"
+    echo "  • Enable weekly + monthly retention tiers"
+}
+
+# Non-production: duplicate production environment to get service instances,
+# then override variables with fresh secrets.
+_setup_environment() {
+    local env_name="$1"
+    local total=4
+
+    heading "Step 1/${total} — Create '${env_name}' environment"
+    info "Duplicating production environment..."
+    yes | railway environment new "$env_name" --duplicate production || true
+    ok "Environment '${env_name}' created"
+
+    info "Switching CLI context to '${env_name}'..."
+    railway environment link "$env_name"
+    ok "Now targeting '${env_name}'"
+
+    heading "Step 2/${total} — Generate public domain"
+    info "Waiting for service instances to provision..."
+    local retries=0 max_retries=20 domain_output
+    while true; do
+        domain_output=$(railway domain --service {{ project_slug }} 2>&1) && break
+        retries=$((retries + 1))
+        if [[ $retries -ge $max_retries ]]; then
+            die "Frontend service instance not ready after 60s. Try: railway domain --service {{ project_slug }}"
+        fi
+        sleep 3
+    done
+    echo "$domain_output"
+    ok "Railway domain generated"
+    echo ""
+    warn "Note the generated domain above (e.g. {{ project_slug }}-${env_name}-xxx.up.railway.app)."
+    echo ""
+
+    heading "Step 3/${total} — Generate fresh secrets & update variables"
+
+    info "Generating Fernet keys..."
+    local jwt_key fernet_key
+    jwt_key=$(gen_fernet_key)
+    fernet_key=$(gen_fernet_key)
+
+    echo ""
+    echo -e "  ${YELLOW}CORS_ORIGINS must match the frontend domain generated above.${NC}"
+    echo "  Enter the full domain (e.g. {{ project_slug }}-${env_name}-xxx.up.railway.app)."
+    echo ""
+    read -rp "  Frontend domain: " frontend_domain
+    [ -n "$frontend_domain" ] || die "Frontend domain is required"
+    frontend_domain="${frontend_domain#https://}"
+    frontend_domain="${frontend_domain#http://}"
+
+    info "Updating backend variables (fresh secrets + CORS)..."
+    railway variable set \
+        "JWT_SECRET_KEY=${jwt_key}" \
+        "FERNET_KEY=${fernet_key}" \
+        "CORS_ORIGINS=https://${frontend_domain}" \
+        --service backend
+    ok "Backend variables updated (CORS_ORIGINS=https://${frontend_domain})"
+
+    heading "Step 4/${total} — Deploy services"
+    info "Deploying backend..."
+    railway up "$REPO_ROOT/backend" --path-as-root --service backend --detach
+    ok "Backend deploy started"
+
+    info "Deploying frontend..."
+    railway up "$REPO_ROOT/frontend" --path-as-root --service {{ project_slug }} --detach
+    ok "Frontend deploy started"
+
+    echo ""
+    echo -e "${GREEN}${BOLD}Setup complete!${NC} Deployments are building in the background."
+    echo ""
+    echo "  Environment:    ${env_name}"
+    echo "  Frontend URL:   https://${frontend_domain}"
+    echo "  Check status:   railway status"
+    echo "  Backend logs:   railway logs --service backend"
+    echo "  Frontend logs:  railway logs --service {{ project_slug }}"
+    echo "  Open dashboard: railway open"
+}
+
+# ---------------------------------------------------------------------------
+# deploy — Redeploy services
+# ---------------------------------------------------------------------------
+cmd_deploy() {
+    parse_env_flag "$@"
+    check_prereqs
+
+    heading "Deploying backend + frontend (${RAILWAY_ENV})"
+
+    if [[ "$RAILWAY_ENV" != "production" ]]; then
+        info "Switching to '${RAILWAY_ENV}' environment..."
+        railway environment link "$RAILWAY_ENV"
+    fi
+
+    info "Deploying backend..."
+    railway up "$REPO_ROOT/backend" --path-as-root --service backend --detach
+    ok "Backend deploy started"
+
+    info "Deploying frontend..."
+    railway up "$REPO_ROOT/frontend" --path-as-root --service {{ project_slug }} --detach
+    ok "Frontend deploy started"
+
+    echo ""
+    ok "Deployments queued (${RAILWAY_ENV}). Monitor with: railway status"
+}
+
+# ---------------------------------------------------------------------------
+# smoke — Post-deploy verification checklist
+# ---------------------------------------------------------------------------
+cmd_smoke() {
+    parse_env_flag "$@"
+    check_prereqs
+
+    heading "Post-Deploy Smoke Test Checklist (${RAILWAY_ENV})"
+
+    echo "  Open the Railway-assigned public domain for frontend."
+    echo ""
+    echo "  1. Frontend loads       Open domain URL → SPA renders"
+    echo "  2. Backend health       curl https://<domain>/api/ → 200"
+    echo "  3. Setup wizard         Create admin account (first deploy only)"
+    echo "  4. Login                Email + password → JWT issued, dashboard loads"
+    echo ""
+    info "View logs:     railway logs --service backend"
+    info "Open project:  railway open"
+}
+
+# ---------------------------------------------------------------------------
+# Usage
+# ---------------------------------------------------------------------------
+usage() {
+    echo "Usage: $(basename "$0") <command> [--env <environment>]"
+    echo ""
+    echo "Commands:"
+    echo "  setup    First-time setup — create project/environment, provision services, deploy"
+    echo "  deploy   Redeploy backend + frontend after code changes"
+    echo "  smoke    Print post-deploy smoke test checklist"
+    echo ""
+    echo "Options:"
+    echo "  --env <name>   Target environment (default: production)"
+    echo "                 Use 'development' for a dev environment"
+    echo ""
+    echo "Examples:"
+    echo "  $(basename "$0") setup                      # Production (first time)"
+    echo "  $(basename "$0") setup --env development    # Create dev environment"
+    echo "  $(basename "$0") deploy                     # Redeploy production"
+    echo "  $(basename "$0") deploy --env development   # Redeploy dev"
+    echo ""
+}
+
+# ---------------------------------------------------------------------------
+# Entrypoint
+# ---------------------------------------------------------------------------
+case "${1:-}" in
+    setup)  shift; cmd_setup "$@" ;;
+    deploy) shift; cmd_deploy "$@" ;;
+    smoke)  shift; cmd_smoke "$@" ;;
+    -h|--help) usage ;;
+    *)      usage; exit 1 ;;
+esac
+{% endif %}

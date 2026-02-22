@@ -1,0 +1,139 @@
+# {{ project_name }}
+
+{{ project_description }}
+
+## Quick Start
+
+### 1. Configure environment
+
+```bash
+cp .env.example .env
+```
+
+Edit `.env` and fill in values. Generate Fernet-compatible keys for `JWT_SECRET_KEY` and `FERNET_KEY`:
+
+```bash
+python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+```
+
+### 2. Start the stack
+
+```bash
+docker compose up --build
+```
+
+This starts three services:
+- **db** (PostgreSQL 15) on the internal network
+- **backend** (FastAPI + uvicorn) on the internal network
+- **frontend** (nginx) exposed on port **80**
+
+### 3. Complete setup
+
+Visit `http://localhost/` and complete the setup wizard:
+1. Create your admin account
+
+### 4. Smoke checks
+
+```bash
+curl http://localhost/api/auth/setup-status
+curl -H "Authorization: Bearer <token>" http://localhost/api/users
+```
+
+## Architecture
+
+```
+Browser :80 -> nginx (frontend)
+                |-- static files (Vite build)
+                |-- /api/* -> proxy to backend:{{ backend_port }}
+                        |-- FastAPI
+                        |-- SQLAlchemy -> PostgreSQL
+```
+
+## Project Structure
+
+```
+{{ project_slug }}/
+  docker-compose.yml
+  .env.example
+  backend/           # FastAPI application
+    VERSION          # Backend semver
+  frontend/          # Vite + React + shadcn/ui
+    VERSION          # Frontend semver
+```
+
+## Development
+
+### Backend (Python — run from `backend/`)
+
+```bash
+pip install -r requirements.txt
+uvicorn main:app --reload                        # Dev server on :{{ backend_port }}
+alembic upgrade head                             # Run all migrations
+alembic revision --autogenerate -m "description" # Generate new migration
+
+# Testing
+pip install -r requirements-dev.txt
+pytest
+```
+
+### Frontend (Node — run from `frontend/`)
+
+```bash
+npm install
+npm run dev       # Vite dev server on :5173 with HMR
+npm run build     # tsc -b && vite build → dist/
+npm run lint      # eslint
+npm run test      # vitest run
+```
+
+### Environment
+
+```bash
+cp .env.example .env
+# JWT_SECRET_KEY and FERNET_KEY must be valid Fernet keys:
+python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+```
+
+## Versioning
+
+Frontend and backend are versioned independently using plain `VERSION` files (semver).
+
+| File | Read by | Mechanism |
+|---|---|---|
+| `backend/VERSION` | `main.py` at startup | `Path("VERSION").read_text()` → exposed via `GET /api/version` |
+| `frontend/VERSION` | `vite.config.ts` at build | `fs.readFileSync("VERSION")` → injected as `__APP_VERSION__` compile-time constant |
+{% if include_railway %}
+
+## CI/CD
+
+GitHub Actions handle continuous integration and deployment to Railway.
+
+### Workflows
+
+| Workflow | Trigger | Purpose |
+|---|---|---|
+| `ci.yml` | Push to `main`, PRs targeting `main` | Lint, typecheck, and test (frontend + backend) |
+| `deploy-production.yml` | CI passes on `main` | Deploy backend and frontend to Railway production |
+| `deploy-preview.yml` | PR opened/updated | Create ephemeral Railway environment with seeded demo data |
+| `cleanup-preview.yml` | PR closed | Delete the PR's ephemeral environment |
+| `cleanup-stale.yml` | Daily cron (06:00 UTC) | Delete preview environments older than 7 days |
+
+### First-Time CI/CD Setup
+
+1. Install prerequisites: `railway`, `gh` CLI tools
+2. Run `./deploy/railway-setup.sh setup` to create the Railway project
+3. Add GitHub secrets:
+   ```bash
+   gh secret set RAILWAY_API_TOKEN   # Paste your Railway account/workspace token
+   gh secret set RAILWAY_PROJECT_ID  # Paste the project ID from Railway dashboard
+   ```
+4. Run `./deploy/branch-protection.sh` to enable branch protection
+5. Push to `main` to trigger the first production deploy
+
+### Required GitHub Secrets
+
+| Secret | Description |
+|---|---|
+| `RAILWAY_API_TOKEN` | Railway API token (account or workspace scope) |
+| `RAILWAY_PROJECT_ID` | Railway project ID |
+{% endif %}

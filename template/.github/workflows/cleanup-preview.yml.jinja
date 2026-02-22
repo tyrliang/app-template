@@ -1,0 +1,24 @@
+{% if include_railway %}
+name: Cleanup Preview Environment
+
+on:
+  pull_request:
+    types: [closed]
+
+jobs:
+  cleanup:
+    name: Delete ephemeral environment
+    runs-on: ubuntu-latest
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    env:
+      RAILWAY_API_TOKEN: {% raw %}${{ secrets.RAILWAY_API_TOKEN }}{% endraw %}
+    steps:
+      # Pin major version to prevent breaking changes from Railway CLI updates
+      - name: Install Railway CLI
+        run: npm install -g @railway/cli@4
+
+      - name: Delete preview environment
+        run: |
+          railway link --project {% raw %}${{ secrets.RAILWAY_PROJECT_ID }}{% endraw %} --environment production
+          railway environment delete pr-{% raw %}${{ github.event.pull_request.number }}{% endraw %} --yes || true
+{% endif %}

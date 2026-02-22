@@ -1,0 +1,213 @@
+# AGENTS.md — {{ project_name }}
+
+{{ project_description }}. Monorepo: Python/FastAPI backend + React/Vite/TypeScript frontend, orchestrated with Docker Compose.{% if include_railway %} Deployed to Railway via GitHub Actions.{% endif %}
+
+## Project Structure
+
+```
+{{ project_slug }}/
+  docker-compose.yml          # db (Postgres 15), backend (FastAPI), frontend (nginx)
+  .env.example                # Environment template{% if include_railway %}
+  .github/workflows/          # CI/CD (ci, deploy-production, deploy-preview, cleanup)
+  deploy/                     # DB dump/restore scripts, Railway setup{% endif %}
+  backend/                    # Python {{ python_version }} — FastAPI + SQLAlchemy + Alembic
+    VERSION                   # Backend semver (read at startup, exposed via GET /api/version)
+    main.py                   # App entry, lifespan, router registration
+    database.py               # Engine, SessionLocal, Base
+    models.py                 # SQLAlchemy ORM models
+    routers/                  # One file per API domain (auth, users)
+    schemas/                  # Pydantic request/response models, mirrors routers/
+    services/                 # Business logic (auth, crypto)
+    rate_limit.py             # slowapi Limiter instance (shared across routers)
+    alembic/                  # Migrations (versions/ has numbered files)
+    tests/                    # pytest test suite
+    pyproject.toml            # pytest config (testpaths, pythonpath)
+    requirements-dev.txt      # Dev deps (pytest, httpx)
+    entrypoint.sh             # Docker entrypoint (migrations + server){% if include_railway %}
+    railway.toml              # Railway deployment config{% endif %}
+  frontend/                   # React 19 + Vite + Tailwind CSS v4 + shadcn/ui
+    VERSION                   # Frontend semver (injected at build time via Vite define)
+    src/
+      env.d.ts                # Type declaration for __APP_VERSION__ global
+      __tests__/              # Vitest test suite
+      components/ui/          # shadcn/ui primitives (do NOT hand-edit)
+      components/layout/      # DashboardShell, ProtectedRoute, ErrorBoundary
+      contexts/               # AuthContext (React Context, no external state lib)
+      lib/                    # apiClient (axios), utils (cn), types
+      hooks/                  # Custom hooks (use-mobile, usePageTitle)
+      pages/                  # Dashboard, Settings, Login, SetupWizard
+    nginx.conf                # Production SPA serve + /api/ proxy
+    vitest.config.ts          # Vitest config (jsdom, globals, setup file){% if include_railway %}
+    railway.toml              # Railway deployment config{% endif %}
+```
+
+## Build & Run Commands
+
+### Full Stack (Docker)
+```bash
+docker compose up --build          # Start all services (db, backend, frontend)
+docker compose down -v             # Tear down with volumes
+```
+
+### Backend (Python — run from `backend/`)
+```bash
+pip install -r requirements.txt
+uvicorn main:app --reload                        # Dev server on :{{ backend_port }}
+alembic upgrade head                             # Run all migrations
+alembic revision --autogenerate -m "description" # Generate new migration
+
+# Testing
+pip install -r requirements-dev.txt              # Install dev deps (pytest, httpx, ruff, pip-audit)
+pytest                                           # Run test suite
+```
+Ruff configured for linting (see `pyproject.toml` `[tool.ruff]` section). No black or mypy.
+
+### Frontend (Node {{ node_version }} — run from `frontend/`)
+```bash
+npm install
+npm run dev       # Vite dev server on :5173 with HMR
+npm run build     # tsc -b && vite build → dist/
+npm run lint      # eslint . (flat config, TS + React hooks + React Refresh)
+npm run test      # vitest run (jsdom environment)
+npm run preview   # Preview production build locally
+```
+No Prettier configured.
+
+### Environment
+```bash
+cp .env.example .env
+# JWT_SECRET_KEY and FERNET_KEY must be valid Fernet keys:
+python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+```
+
+## Code Style — Backend (Python)
+
+### Import Order
+Three groups separated by blank lines: stdlib → third-party → local.
+```python
+import os
+from datetime import datetime, timedelta, timezone
+
+from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy.orm import Session
+
+from database import get_db
+from models import AppUser, UserRole
+from schemas.auth import LoginRequest, TokenResponse
+from services.auth_service import create_access_token, hash_password
+```
+
+### Naming
+- Functions/variables: `snake_case`
+- Classes: `PascalCase` (models, enums, Pydantic schemas)
+- Constants: `UPPER_SNAKE_CASE` (`SECRET_KEY`, `ALGORITHM`)
+- Files/modules: `snake_case.py`
+- Routers: `APIRouter(prefix="/api/...", tags=["..."])`
+
+### Type Annotations
+Return types on all function signatures. Use `Annotated` for FastAPI dependencies.
+```python
+def get_current_user(
+    token: Annotated[str, Depends(oauth2_scheme)],
+    db: Session = Depends(get_db),
+) -> AppUser:
+```
+
+### Rate Limiting
+Auth endpoints use `slowapi` with `@limiter.limit()` decorators. The `Limiter` instance lives in `rate_limit.py`. Rate-limited routes must accept `request: Request` as the first parameter.
+
+### Error Handling
+Raise `HTTPException` with explicit status codes from `fastapi.status`. No bare `except:`. Catch specific exception types instead of broad `Exception`.
+```python
+raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid credentials")
+```
+
+### Models (SQLAlchemy)
+Declarative `Base`. UUID primary keys with `default=uuid4`. `Column()` pattern (not mapped_column).
+Enums subclass both `str` and `enum.Enum`.
+
+### Schemas (Pydantic)
+`BaseModel` subclasses in `schemas/` directory, one file per domain matching `routers/`.
+
+### Database Sessions
+Use `Depends(get_db)` generator in route handlers. Never hold sessions across async boundaries.
+
+### Migrations
+Alembic `op.create_table()` / `op.execute()` style.
+
+### Testing (Backend)
+pytest with httpx for async API testing. Config in `pyproject.toml` (`testpaths = ["tests"]`, `pythonpath = ["."]`). Tests live in `backend/tests/`.
+
+## Code Style — Frontend (TypeScript/React)
+
+### Import Order
+Two groups: external packages → local `@/` imports.
+```typescript
+import { useCallback, useContext, useEffect, useMemo, useState } from "react"
+import type { ReactNode } from "react"
+
+import apiClient from "@/lib/apiClient"
+import { Button } from "@/components/ui/button"
+```
+
+### Components
+Named `function` exports (not arrow functions). Props typed inline or with `interface`.
+```typescript
+export function DashboardShell({ children }: { children: React.ReactNode }) {
+```
+
+### Naming
+- Components/types/interfaces: `PascalCase`
+- Functions/variables/hooks: `camelCase`
+- Files: `PascalCase.tsx` for components, `camelCase.ts` for utilities/hooks
+
+### TypeScript Strictness
+`strict: true`, `noUnusedLocals`, `noUnusedParameters`, `noFallthroughCasesInSwitch`, `verbatimModuleSyntax`, `erasableSyntaxOnly`, `noUncheckedSideEffectImports`. Target ES2022.
+
+### Path Alias
+Always use `@/` for src-relative imports: `@/components/...`, `@/lib/...`, `@/contexts/...`.
+
+### State Management
+React Context + `useState`/`useCallback`/`useMemo`. No Redux or Zustand. Auth state in `AuthContext`.
+
+### API Calls
+Use the shared `apiClient` (axios) from `@/lib/apiClient`. Base URL is `/api`. Auth token auto-injected via interceptor. 401 responses redirect to `/login`. Use `getApiErrorMessage()` from `@/lib/types` for error extraction in catch blocks — never inline-cast axios errors.
+
+### Styling
+Tailwind CSS v4 utility classes. Use `cn()` from `@/lib/utils` to merge classes.
+shadcn/ui components live in `components/ui/` — install via `npx shadcn@latest add <component>`, do not hand-edit.
+
+### ESLint
+Flat config (eslint.config.js). Extends: `@eslint/js`, `typescript-eslint`, `react-hooks`, `react-refresh`.
+
+### Testing (Frontend)
+Vitest with jsdom environment and `@testing-library/react`. Config in `vitest.config.ts`. Setup file at `vitest.setup.ts`. Tests live in `src/__tests__/`. Run with `npm run test`.
+
+## Conventions
+
+- Router files in `backend/routers/` should mirror schema files in `backend/schemas/`
+- All API routes are prefixed with `/api/`
+- Frontend proxies `/api/*` to backend via nginx (production) or Vite proxy (dev)
+- Environment variables: never commit `.env` (gitignored)
+- `JWT_SECRET_KEY` and `FERNET_KEY` must both be valid Fernet keys — validated at import time in `services/crypto.py`
+- Docker Compose networking: services communicate via `{{ project_slug }}_net` using service names as hostnames
+- Ruff configured for backend Python linting (`pyproject.toml`) — no formatter (black) or type checker (mypy)
+- Backend tests use pytest + httpx; frontend tests use vitest + @testing-library/react{% if include_railway %}
+- Railway deployment: each service has its own `railway.toml` for build/start config{% endif %}
+
+## Versioning
+
+Frontend and backend are versioned independently using plain `VERSION` files (semver).
+
+| File | Read by | Mechanism |
+|---|---|---|
+| `backend/VERSION` | `main.py` at startup | `Path("VERSION").read_text()` → exposed via `GET /api/version` |
+| `frontend/VERSION` | `vite.config.ts` at build | `fs.readFileSync("VERSION")` → injected as `__APP_VERSION__` compile-time constant |
+
+### Bumping Versions
+
+1. Edit `backend/VERSION` and/or `frontend/VERSION`
+2. Commit: `chore: bump backend to X.Y.Z`
+3. Optionally tag: `git tag backend-vX.Y.Z`
+
+They move independently — a backend-only change bumps `backend/VERSION` without touching the frontend.

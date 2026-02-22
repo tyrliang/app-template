@@ -1,0 +1,83 @@
+{% if include_railway %}
+name: Deploy to Production
+
+on:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+    branches: [main]
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy to Railway production
+    runs-on: ubuntu-latest
+    # Only deploy when CI passed — prevents deploying broken code
+    if: github.event.workflow_run.conclusion == 'success'
+    env:
+      RAILWAY_API_TOKEN: {% raw %}${{ secrets.RAILWAY_API_TOKEN }}{% endraw %}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Deploy the exact commit that CI verified
+          ref: {% raw %}${{ github.event.workflow_run.head_sha }}{% endraw %}
+
+      # Pin major version to prevent breaking changes from Railway CLI updates
+      - name: Install Railway CLI
+        run: npm install -g @railway/cli@4
+
+      - name: Link Railway project
+        run: railway link --project {% raw %}${{ secrets.RAILWAY_PROJECT_ID }}{% endraw %} --environment production
+
+      - name: Deploy backend
+        run: |
+          railway link --project {% raw %}${{ secrets.RAILWAY_PROJECT_ID }}{% endraw %} --environment production
+          railway up --service backend --detach
+        working-directory: backend
+
+      - name: Deploy frontend
+        run: |
+          railway link --project {% raw %}${{ secrets.RAILWAY_PROJECT_ID }}{% endraw %} --environment production
+          railway up --service {{ project_slug }} --detach
+        working-directory: frontend
+
+      - name: Verify deployment health
+        run: |
+          echo "Waiting 60s for Railway to start deploying..."
+          sleep 60
+
+          # Resolve the frontend public domain
+          DOMAIN=$(railway domain --service {{ project_slug }} --environment production 2>&1 \
+            | grep -oE '[a-z0-9-]+\.up\.railway\.app' | head -1 || true)
+
+          if [ -z "$DOMAIN" ]; then
+            echo "⚠️ Could not resolve production domain — skipping health check"
+            exit 0
+          fi
+
+          echo "Polling https://$DOMAIN/ ..."
+          MAX=20
+          for i in $(seq 1 $MAX); do
+            CODE=$(curl -sf -o /dev/null -w '%{http_code}' "https://$DOMAIN/" --max-time 10 2>/dev/null || echo "000")
+            if [ "$CODE" = "200" ]; then
+              echo "✅ Health check passed (attempt $i/$MAX, HTTP $CODE)"
+              exit 0
+            fi
+            echo "  Attempt $i/$MAX — HTTP $CODE, retrying in 15s..."
+            sleep 15
+          done
+
+          echo "❌ Health check failed after $MAX attempts — check Railway dashboard"
+          exit 1
+
+  notify-skipped:
+    name: CI failed — deploy skipped
+    runs-on: ubuntu-latest
+    if: github.event.workflow_run.conclusion != 'success'
+    steps:
+      - run: |
+          echo "::warning::Production deploy skipped — CI workflow did not succeed (conclusion: {% raw %}${{ github.event.workflow_run.conclusion }}{% endraw %})"
+{% endif %}

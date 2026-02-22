@@ -1,0 +1,165 @@
+import { useCallback, useEffect, useState } from "react"
+
+import apiClient from "@/lib/apiClient"
+import { getApiErrorMessage } from "@/lib/types"
+import { usePageTitle } from "@/hooks/usePageTitle"
+import { useAuth } from "@/contexts/AuthContext"
+import { Button } from "@/components/ui/button"
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select"
+
+interface AppUser {
+  id: string
+  email: string
+  full_name: string
+  role: string
+  is_active: boolean
+}
+
+export default function Settings() {
+  const { user } = useAuth()
+  usePageTitle("Settings")
+
+  const [users, setUsers] = useState<AppUser[]>([])
+  const [error, setError] = useState("")
+  const [roleUpdating, setRoleUpdating] = useState<string | null>(null)
+
+  const fetchUsers = useCallback(async () => {
+    try {
+      const { data } = await apiClient.get<AppUser[]>("/users/")
+      setUsers(data)
+      setError("")
+    } catch {
+      setError("Failed to load users")
+    }
+  }, [])
+
+  useEffect(() => {
+    fetchUsers()
+  }, [fetchUsers])
+
+  async function handleRoleChange(userId: string, newRole: string) {
+    setRoleUpdating(userId)
+    try {
+      await apiClient.patch(`/users/${userId}/role`, { role: newRole })
+      fetchUsers()
+    } catch (err: unknown) {
+      setError(getApiErrorMessage(err, "Failed to change role"))
+    } finally {
+      setRoleUpdating(null)
+    }
+  }
+
+  async function handleDeactivate(userId: string) {
+    try {
+      await apiClient.delete(`/users/${userId}`)
+      fetchUsers()
+    } catch (err: unknown) {
+      setError(getApiErrorMessage(err, "Failed to deactivate user"))
+    }
+  }
+
+  async function handleReactivate(userId: string) {
+    try {
+      await apiClient.patch(`/users/${userId}/reactivate`)
+      fetchUsers()
+    } catch (err: unknown) {
+      setError(getApiErrorMessage(err, "Failed to reactivate user"))
+    }
+  }
+
+  return (
+    <div className="space-y-8 animate-fade-in-up">
+      <Card>
+        <CardHeader>
+          <CardTitle className="font-serif">User Management</CardTitle>
+          <CardDescription>Manage application users and their roles</CardDescription>
+        </CardHeader>
+        <CardContent>
+          {error && <p className="text-sm text-destructive mb-4">{error}</p>}
+
+          <div className="divide-y">
+            {users.map((u) => {
+              const isSelf = u.id === user?.id
+              return (
+                <div key={u.id} className="flex items-center justify-between py-3 gap-4">
+                  <div className="min-w-0 flex-1">
+                    <div className="text-sm font-medium truncate">
+                      {u.full_name}{isSelf ? " (you)" : ""}
+                    </div>
+                    <div className="text-xs text-muted-foreground truncate">{u.email}</div>
+                  </div>
+
+                  <div className="flex items-center gap-2 shrink-0">
+                    {/* Role selector */}
+                    <Select
+                      value={u.role}
+                      onValueChange={(v) => handleRoleChange(u.id, v)}
+                      disabled={isSelf || roleUpdating === u.id}
+                    >
+                      <SelectTrigger className="w-28 h-8 text-xs">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="admin">Admin</SelectItem>
+                        <SelectItem value="viewer">Viewer</SelectItem>
+                      </SelectContent>
+                    </Select>
+
+                    {/* Status badge */}
+                    <span
+                      className={`inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium ${
+                        u.is_active
+                          ? "bg-primary/10 text-primary"
+                          : "bg-destructive/10 text-destructive"
+                      }`}
+                    >
+                      {u.is_active ? "Active" : "Inactive"}
+                    </span>
+
+                    {/* Actions */}
+                    {!isSelf && (
+                      <>
+                        {u.is_active ? (
+                          <Button
+                            variant="destructive"
+                            size="sm"
+                            className="h-8 text-xs"
+                            onClick={() => handleDeactivate(u.id)}
+                          >
+                            Deactivate
+                          </Button>
+                        ) : (
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            className="h-8 text-xs"
+                            onClick={() => handleReactivate(u.id)}
+                          >
+                            Reactivate
+                          </Button>
+                        )}
+                      </>
+                    )}
+                  </div>
+                </div>
+              )
+            })}
+
+            {users.length === 0 && !error && (
+              <p className="py-6 text-center text-sm text-muted-foreground font-serif italic">
+                No users found
+              </p>
+            )}
+          </div>
+        </CardContent>
+      </Card>
+    </div>
+  )
+}

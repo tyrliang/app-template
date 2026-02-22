@@ -1,0 +1,84 @@
+import { usePageTitle } from "@/hooks/usePageTitle"
+import { useAuth } from "@/contexts/AuthContext"
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
+import { LayoutDashboard, Rocket, Code } from "lucide-react"
+
+export default function Dashboard() {
+  const { user } = useAuth()
+  usePageTitle("Dashboard")
+
+  const greeting = user?.full_name ? `Welcome, ${user.full_name}` : "Welcome"
+
+  return (
+    <div className="space-y-8 animate-fade-in-up">
+      <div>
+        <h2 className="text-2xl font-serif">{greeting}</h2>
+        <p className="text-muted-foreground mt-1">
+          Your {{ project_name }} application is up and running.
+        </p>
+      </div>
+
+      <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
+        <Card
+          className="animate-stagger"
+          style={{ "--stagger-index": 0 } as React.CSSProperties}
+        >
+          <CardHeader>
+            <div className="flex items-center gap-3">
+              <div className="flex h-9 w-9 items-center justify-center rounded-md bg-primary/10">
+                <Rocket className="h-5 w-5 text-primary" />
+              </div>
+              <CardTitle className="font-serif text-base">Getting Started</CardTitle>
+            </div>
+          </CardHeader>
+          <CardContent>
+            <CardDescription>
+              This is your dashboard. Start building features by adding new pages,
+              API endpoints, and components.
+            </CardDescription>
+          </CardContent>
+        </Card>
+
+        <Card
+          className="animate-stagger"
+          style={{ "--stagger-index": 1 } as React.CSSProperties}
+        >
+          <CardHeader>
+            <div className="flex items-center gap-3">
+              <div className="flex h-9 w-9 items-center justify-center rounded-md bg-primary/10">
+                <LayoutDashboard className="h-5 w-5 text-primary" />
+              </div>
+              <CardTitle className="font-serif text-base">Add Pages</CardTitle>
+            </div>
+          </CardHeader>
+          <CardContent>
+            <CardDescription>
+              Create new pages in <code className="font-mono text-xs bg-muted px-1 py-0.5 rounded">src/pages/</code> and
+              register routes in <code className="font-mono text-xs bg-muted px-1 py-0.5 rounded">App.tsx</code>.
+            </CardDescription>
+          </CardContent>
+        </Card>
+
+        <Card
+          className="animate-stagger"
+          style={{ "--stagger-index": 2 } as React.CSSProperties}
+        >
+          <CardHeader>
+            <div className="flex items-center gap-3">
+              <div className="flex h-9 w-9 items-center justify-center rounded-md bg-primary/10">
+                <Code className="h-5 w-5 text-primary" />
+              </div>
+              <CardTitle className="font-serif text-base">shadcn/ui</CardTitle>
+            </div>
+          </CardHeader>
+          <CardContent>
+            <CardDescription>
+              Add more UI components with{" "}
+              <code className="font-mono text-xs bg-muted px-1 py-0.5 rounded">npx shadcn@latest add [component]</code>.
+            </CardDescription>
+          </CardContent>
+        </Card>
+      </div>
+    </div>
+  )
+}

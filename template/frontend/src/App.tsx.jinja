@@ -1,0 +1,82 @@
+import { useEffect, useState } from "react"
+import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom"
+import { useAuth } from "@/contexts/AuthContext"
+import apiClient from "@/lib/apiClient"
+import { DashboardShell } from "@/components/layout/DashboardShell"
+import { ProtectedRoute, AdminRoute } from "@/components/layout/ProtectedRoute"
+import SetupWizard from "@/pages/SetupWizard"
+import Login from "@/pages/Login"
+import Dashboard from "@/pages/Dashboard"
+import Settings from "@/pages/Settings"
+
+function AppRoutes() {
+  const { user, isLoading } = useAuth()
+  const [needsSetup, setNeedsSetup] = useState<boolean | null>(null)
+
+  useEffect(() => {
+    async function checkSetup() {
+      try {
+        const { data } = await apiClient.get("/auth/setup-status")
+        setNeedsSetup(data.needs_setup)
+      } catch {
+        setNeedsSetup(false)
+      }
+    }
+    checkSetup()
+  }, [])
+
+  if (isLoading || needsSetup === null) {
+    return (
+      <div className="flex min-h-screen items-center justify-center auth-bg">
+        <div className="animate-fade-in text-muted-foreground font-serif italic">Loading...</div>
+      </div>
+    )
+  }
+
+  return (
+    <Routes>
+      <Route
+        path="/setup"
+        element={needsSetup ? <SetupWizard /> : <Navigate to="/dashboard" replace />}
+      />
+      <Route
+        path="/login"
+        element={user ? <Navigate to="/dashboard" replace /> : <Login />}
+      />
+      <Route
+        path="/dashboard"
+        element={
+          <ProtectedRoute>
+            <DashboardShell>
+              <Dashboard />
+            </DashboardShell>
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/settings"
+        element={
+          <AdminRoute>
+            <DashboardShell>
+              <Settings />
+            </DashboardShell>
+          </AdminRoute>
+        }
+      />
+      <Route
+        path="*"
+        element={
+          <Navigate to={needsSetup ? "/setup" : "/dashboard"} replace />
+        }
+      />
+    </Routes>
+  )
+}
+
+export default function App() {
+  return (
+    <BrowserRouter>
+      <AppRoutes />
+    </BrowserRouter>
+  )
+}

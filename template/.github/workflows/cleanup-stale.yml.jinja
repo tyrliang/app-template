@@ -1,0 +1,71 @@
+{% if include_railway %}
+name: Cleanup Stale Preview Environments
+
+on:
+  schedule:
+    - cron: '0 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  pull-requests: read
+
+jobs:
+  cleanup:
+    name: Remove stale preview environments
+    runs-on: ubuntu-latest
+    env:
+      RAILWAY_API_TOKEN: {% raw %}${{ secrets.RAILWAY_API_TOKEN }}{% endraw %}
+    steps:
+      # Pin major version to prevent breaking changes from Railway CLI updates
+      - name: Install Railway CLI
+        run: npm install -g @railway/cli@4
+
+      - name: Link Railway project
+        run: railway link --project {% raw %}${{ secrets.RAILWAY_PROJECT_ID }}{% endraw %} --environment production
+
+      - name: Clean up stale environments
+        env:
+          GH_TOKEN: {% raw %}${{ github.token }}{% endraw %}
+        run: |
+          # Get all open PR numbers
+          OPEN_PRS=$(gh pr list --repo {% raw %}${{ github.repository }}{% endraw %} --state open --json number --jq '.[].number')
+
+          # Get all Railway environments
+          ENVS=$(railway environment list 2>/dev/null || echo "")
+
+          echo "Open PRs: $OPEN_PRS"
+          echo "Railway environments: $ENVS"
+
+          # Process each line in the environment list looking for pr-* environments
+          echo "$ENVS" | while IFS= read -r env_line; do
+            # Extract environment name — look for pr-NUMBER pattern
+            env_name=$(echo "$env_line" | grep -oE 'pr-[0-9]+' || true)
+            [ -z "$env_name" ] && continue
+
+            # NEVER delete production
+            [ "$env_name" = "production" ] && continue
+
+            # Extract PR number from env name
+            pr_num=${env_name#pr-}
+
+            # Check if PR is still open
+            if echo "$OPEN_PRS" | grep -qw "$pr_num"; then
+              # PR is open — check if it's older than 7 days
+              PR_CREATED=$(gh pr view "$pr_num" --repo {% raw %}${{ github.repository }}{% endraw %} --json createdAt --jq '.createdAt')
+
+              # Use Python for portable ISO 8601 date arithmetic (avoids GNU date -d dependency)
+              PR_AGE_DAYS=$(python3 -c "from datetime import datetime, timezone; created = datetime.fromisoformat('${PR_CREATED}'.replace('Z', '+00:00')); print((datetime.now(timezone.utc) - created).days)")
+
+              if [ "$PR_AGE_DAYS" -ge 7 ]; then
+                echo "Deleting stale env $env_name (PR #$pr_num open for $PR_AGE_DAYS days)"
+                railway environment delete "$env_name" --yes || true
+              else
+                echo "Keeping $env_name (PR #$pr_num is $PR_AGE_DAYS days old)"
+              fi
+            else
+              # PR is closed/merged but env still exists — orphaned
+              echo "Deleting orphaned env $env_name (PR #$pr_num is closed)"
+              railway environment delete "$env_name" --yes || true
+            fi
+          done
+{% endif %}

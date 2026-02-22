@@ -1,0 +1,15 @@
+fastapi==0.115.8
+uvicorn[standard]==0.34.0
+sqlalchemy==2.0.38
+alembic==1.14.1
+psycopg2-binary==2.9.10
+cryptography==44.0.1
+PyJWT==2.10.1
+passlib[bcrypt]==1.7.4
+bcrypt==4.0.1
+python-multipart==0.0.20
+pydantic[email]==2.10.6
+slowapi==0.1.9
+{% if include_sentry %}
+sentry-sdk[fastapi]
+{% endif %}

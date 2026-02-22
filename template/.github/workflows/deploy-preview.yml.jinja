@@ -1,0 +1,162 @@
+{% if include_railway %}
+name: Deploy Preview Environment
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+concurrency:
+  group: preview-{% raw %}${{ github.event.pull_request.number }}{% endraw %}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  deploy-preview:
+    name: Deploy PR preview
+    runs-on: ubuntu-latest
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.draft == false
+    env:
+      RAILWAY_API_TOKEN: {% raw %}${{ secrets.RAILWAY_API_TOKEN }}{% endraw %}
+      ENV_NAME: pr-{% raw %}${{ github.event.pull_request.number }}{% endraw %}
+    steps:
+      - uses: actions/checkout@v4
+
+      # Pin major version to prevent breaking changes from Railway CLI updates
+      - name: Install Railway CLI
+        run: npm install -g @railway/cli@4
+
+      - name: Link Railway project
+        run: railway link --project {% raw %}${{ secrets.RAILWAY_PROJECT_ID }}{% endraw %} --environment production
+
+      - name: Create or reuse environment
+        run: |
+          # Try to create the environment; if it already exists, Railway exits
+          # non-zero with "already exists" message — that's fine, we continue.
+          OUTPUT=$(yes | railway environment new "$ENV_NAME" --duplicate production 2>&1) && RC=$? || RC=$?
+          if [ $RC -eq 0 ]; then
+            echo "Created environment $ENV_NAME"
+          elif echo "$OUTPUT" | grep -qi "already exists"; then
+            echo "Environment $ENV_NAME already exists — reusing"
+          else
+            echo "Failed to create environment: $OUTPUT"
+            exit 1
+          fi
+
+      - name: Link to preview environment
+        run: railway link --project {% raw %}${{ secrets.RAILWAY_PROJECT_ID }}{% endraw %} --environment "$ENV_NAME"
+
+      - name: Generate frontend domain
+        id: domain
+        run: |
+          # Generate or retrieve domain for the frontend service.
+          # Use --json for reliable parsing (plain output includes emoji prefixes).
+          RAW=$(railway domain --service {{ project_slug }} --json 2>&1 || true)
+          DOMAIN=$(echo "$RAW" | python3 -c "
+          import sys, json
+          try:
+              data = json.load(sys.stdin)
+              domains = data.get('domains', [])
+              for d in domains:
+                  d = d.replace('https://', '').replace('http://', '').strip('/')
+                  if 'railway.app' in d:
+                      print(d); break
+          except: pass
+          " 2>/dev/null || true)
+          echo "domain=$DOMAIN" >> "$GITHUB_OUTPUT"
+          echo "Preview domain: $DOMAIN"
+
+      - name: Generate Fernet keys
+        id: keys
+        run: |
+          pip install cryptography --quiet
+          JWT_KEY=$(python3 -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())")
+          FERNET_KEY=$(python3 -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())")
+          echo "::add-mask::$JWT_KEY"
+          echo "::add-mask::$FERNET_KEY"
+          echo "jwt_key=$JWT_KEY" >> "$GITHUB_OUTPUT"
+          echo "fernet_key=$FERNET_KEY" >> "$GITHUB_OUTPUT"
+
+      - name: Set backend environment variables
+        run: |
+          # Assign dollar sign to D so GitHub Actions does not evaluate
+          # Railway reference variables (e.g. Postgres.DATABASE_URL) as expressions.
+          D='$'
+          railway variable set \
+            "DATABASE_URL=${D}{% raw %}{{Postgres.DATABASE_URL}}{% endraw %}" \
+            "JWT_SECRET_KEY={% raw %}${{ steps.keys.outputs.jwt_key }}{% endraw %}" \
+            "FERNET_KEY={% raw %}${{ steps.keys.outputs.fernet_key }}{% endraw %}" \
+            "CORS_ORIGINS=https://{% raw %}${{ steps.domain.outputs.domain }}{% endraw %}" \
+            "PORT={{ backend_port }}" \
+            "SEED_ON_STARTUP=true" \
+            --service backend --environment "$ENV_NAME"
+
+      - name: Set frontend environment variables
+        run: |
+          D='$'
+          railway variable set \
+            "PORT=80" \
+            "BACKEND_URL=http://${D}{% raw %}{{backend.RAILWAY_PRIVATE_DOMAIN}}{% endraw %}:${D}{% raw %}{{backend.PORT}}{% endraw %}" \
+            --service {{ project_slug }} --environment "$ENV_NAME"
+
+      - name: Deploy backend
+        run: |
+          railway link --project {% raw %}${{ secrets.RAILWAY_PROJECT_ID }}{% endraw %} --environment "$ENV_NAME"
+          railway up --service backend --detach
+        working-directory: backend
+
+      - name: Deploy frontend
+        run: |
+          railway link --project {% raw %}${{ secrets.RAILWAY_PROJECT_ID }}{% endraw %} --environment "$ENV_NAME"
+          railway up --service {{ project_slug }} --detach
+        working-directory: frontend
+
+      - name: Comment on PR
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const domain = '{% raw %}${{ steps.domain.outputs.domain }}{% endraw %}';
+            const envName = '{% raw %}${{ env.ENV_NAME }}{% endraw %}';
+            const marker = '<!-- {{ project_slug }}-preview-comment -->';
+            const body = [
+              marker,
+              '## 🔗 Preview Environment',
+              '',
+              '| | |',
+              '|---|---|',
+              `| **URL** | https://${domain} |`,
+              `| **Environment** | \`${envName}\` |`,
+              '| **Login** | `test@test.com` / `testtest123` |',
+              '| **Expires** | 7 days from PR creation |',
+              '',
+              `> Deployed from commit ${context.sha.substring(0, 7)}. Environment auto-deletes on PR close.`,
+            ].join('\n');
+
+            // Find existing comment
+            const { data: comments } = await github.rest.issues.listComments({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+            });
+            const existing = comments.find(c => c.body.includes(marker));
+
+            if (existing) {
+              await github.rest.issues.updateComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                comment_id: existing.id,
+                body,
+              });
+            } else {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.issue.number,
+                body,
+              });
+            }
+{% endif %}
